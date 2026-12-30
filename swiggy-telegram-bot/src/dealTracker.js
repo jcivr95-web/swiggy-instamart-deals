@@ -356,10 +356,17 @@ function getBrandMaxPriceMatch(item, brandMaxPrices = {}) {
  */
 function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default', options = {}) {
   const cache = loadCache(campaignKey);
+  if (!cache.seenPrices || typeof cache.seenPrices !== 'object') {
+    cache.seenPrices = {};
+  }
   const alertList = [];
   const refreshCycle = options.refreshCycle || 'daily';
   const resetDay = options.weeklyResetDay !== undefined ? options.weeklyResetDay : 1;
   const weeklyCategories = options.weeklyCategories || [];
+  const overrideAll = Boolean(options.overrideAll);
+  const parsedJump = parseInt(options.suddenDropJump ?? process.env.SUDDEN_DROP_JUMP ?? '25', 10);
+  const suddenDropJump = (!isNaN(parsedJump) && parsedJump > 0) ? parsedJump : 25;
+  const suddenDropFloor = parseInt(options.suddenDropFloor ?? process.env.SUDDEN_DROP_FLOOR ?? '40', 10) || 40;
   const { dateStr, hour, runId, cycleId, dailyCycleId, weeklyCycleId, now } = getIstContext(
     options.overrideDate,
     options.overrideHour,
@@ -381,6 +388,7 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default', 
   let totalMetCriteria = 0;
   let discardedByBrandThreshold = 0;
   let discardedByBrandPriceCap = 0;
+  let suddenDropCount = 0;
 
   // Resolve Brand Thresholds (options > env > config)
   let envBrandDiscounts = {};
@@ -408,7 +416,9 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default', 
       ? item.minDiscount
       : ((item.threshold !== undefined && item.threshold !== null) ? item.threshold : null);
 
-    if (options.forceThreshold && typeof minDiscount === 'number') {
+    if (overrideAll && typeof minDiscount === 'number') {
+      threshold = minDiscount;
+    } else if (options.forceThreshold && typeof minDiscount === 'number') {
       threshold = itemMin !== null ? Math.max(minDiscount, itemMin) : minDiscount;
     } else if (itemMin !== null) {
       threshold = itemMin;
@@ -422,8 +432,26 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default', 
       threshold = minDiscount;
     }
 
-    // Layer 1: Worker / General Minimum Discount Threshold
-    if (item.discount < threshold) {
+    const itemKey = getCanonicalItemKey(item);
+    const prevSeen = itemKey ? cache.seenPrices[itemKey] : null;
+    if (itemKey) {
+      cache.seenPrices[itemKey] = {
+        price: item.price,
+        discount: item.discount,
+        lastSeen: now
+      };
+    }
+
+    // Sudden Price Drop detection: catches big jumps (e.g. 10% -> 50% OFF) even below normal worker threshold
+    const isSuddenDrop = !overrideAll
+      && prevSeen
+      && typeof prevSeen.discount === 'number'
+      && (item.discount - prevSeen.discount) >= suddenDropJump
+      && item.discount >= suddenDropFloor
+      && !isStaticCooldownCandidate(item);
+
+    // Layer 1: Worker / General Minimum Discount Threshold (bypassed only by qualified sudden drops)
+    if (item.discount < threshold && !isSuddenDrop) {
       continue;
     }
 
@@ -443,7 +471,6 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default', 
 
     totalMetCriteria++;
 
-    const itemKey = getCanonicalItemKey(item);
     if (!itemKey) continue;
 
     // Intra-run deduplication: if multiple variants/sizes of the same product exist in this batch
@@ -500,14 +527,29 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default', 
     let shouldAlert = false;
     let alertType = 'NEW_DEAL';
 
-    if (isFirstRunOfItemCycle) {
+    if (isSuddenDrop && item.discount < threshold) {
+      // Below normal worker threshold, but jumped sharply since previous scan
+      const lastAlertedDisc = prev?.lastAlertedDiscount ?? null;
+      if (lastAlertedDisc === null || item.discount > lastAlertedDisc) {
+        shouldAlert = true;
+        alertType = 'SUDDEN_DROP';
+        suddenDropCount++;
+      } else {
+        shouldAlert = false;
+      }
+    } else if (isFirstRunOfItemCycle) {
       // First run of the cycle (daily morning reset at 10:00 AM IST or weekly reset on resetDay)
       shouldAlert = true;
       alertType = prev ? (itemCycle === 'weekly' ? 'WEEKLY_REFRESH' : 'DAILY_DROP') : 'NEW_DEAL';
     } else if (!prev || !alreadyAlertedInCycle) {
       // Brand new item or first time meeting criteria in this cycle
       shouldAlert = true;
-      alertType = 'NEW_DEAL';
+      if (isSuddenDrop) {
+        alertType = 'SUDDEN_DROP';
+        suddenDropCount++;
+      } else {
+        alertType = 'NEW_DEAL';
+      }
     } else if (isDiscountChange) {
       // Discount percentage changed while still meeting threshold (e.g., 70% -> 80% or 80% -> 75%)
       shouldAlert = true;
@@ -534,11 +576,17 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default', 
     }
 
     if (shouldAlert) {
+      const refPrevPrice = alertType === 'SUDDEN_DROP'
+        ? (prevSeen ? prevSeen.price : null)
+        : (prev ? (prev.lastAlertedPrice !== undefined ? prev.lastAlertedPrice : prev.price) : null);
+      const refPrevDiscount = alertType === 'SUDDEN_DROP'
+        ? (prevSeen ? prevSeen.discount : null)
+        : (prev ? (prev.lastAlertedDiscount !== undefined ? prev.lastAlertedDiscount : prev.discount) : null);
       const alertObj = {
         ...item,
         alertType,
-        prevPrice: prev ? (prev.lastAlertedPrice !== undefined ? prev.lastAlertedPrice : prev.price) : null,
-        prevDiscount: prev ? (prev.lastAlertedDiscount !== undefined ? prev.lastAlertedDiscount : prev.discount) : null,
+        prevPrice: refPrevPrice,
+        prevDiscount: refPrevDiscount,
         campaignKey,
         dealType: item.dealType || campaignKey,
         searchQuery: item.searchQuery || ''
@@ -606,7 +654,7 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default', 
   alertList.sort((a, b) => b.discount - a.discount);
 
   const suppressedCount = Math.max(0, totalMetCriteria - alertList.length);
-  console.log(`[DealTracker:${campaignKey}] Total Scanned: ${items.length} | Meets Criteria: ${totalMetCriteria} | Discarded by Brand Threshold: ${discardedByBrandThreshold} | Discarded by Price Cap: ${discardedByBrandPriceCap} | Alerts Sent: ${alertList.length} | Suppressed Duplicates: ${suppressedCount} (Cycle: ${refreshCycle}/${cycleId})`);
+  console.log(`[DealTracker:${campaignKey}] Total Scanned: ${items.length} | Meets Criteria: ${totalMetCriteria} | Sudden Drops: ${suddenDropCount} | Discarded by Brand Threshold: ${discardedByBrandThreshold} | Discarded by Price Cap: ${discardedByBrandPriceCap} | Alerts Sent: ${alertList.length} | Suppressed Duplicates: ${suppressedCount} (Cycle: ${refreshCycle}/${cycleId})`);
 
   // Update run metadata
   cache.lastDate = dateStr;
@@ -639,6 +687,14 @@ function findAlertWorthyDeals(items, minDiscount = 70, campaignKey = 'default', 
   for (const [key, itm] of Object.entries(cache.items || {})) {
     if (now - (itm.lastSeen || 0) > SIXTY_DAYS_MS) {
       delete cache.items[key];
+    }
+  }
+
+  // 3. Prune seenPrices inactive for > 14 days to keep GitHub Actions cache compact
+  const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
+  for (const [key, entry] of Object.entries(cache.seenPrices || {})) {
+    if (now - (entry.lastSeen || 0) > FOURTEEN_DAYS_MS) {
+      delete cache.seenPrices[key];
     }
   }
 
