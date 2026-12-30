@@ -11,11 +11,6 @@ on:
         type: boolean
         required: false
         default: false
-      min_discount:
-        description: 'Optional one-time min discount % override for all workers (e.g. 90)'
-        type: string
-        required: false
-        default: ''
 
 jobs:
   hunt:
@@ -71,8 +66,6 @@ jobs:
           HOUSEHOLD_MIN_DISCOUNT: ${{ secrets.HOUSEHOLD_MIN_DISCOUNT }}
           CLEARANCE_MIN_DISCOUNT: ${{ secrets.CLEARANCE_MIN_DISCOUNT }}
           BRAND_MIN_DISCOUNTS: ${{ secrets.BRAND_MIN_DISCOUNTS }}
-          MIN_DISCOUNT_OVERRIDE: ${{ inputs.min_discount }}
-          SUDDEN_DROP_JUMP: ${{ secrets.SUDDEN_DROP_JUMP }}
           USE_BROWSER: 'true'
           SKIP_SYNC: ${{ inputs.skip_sync }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
