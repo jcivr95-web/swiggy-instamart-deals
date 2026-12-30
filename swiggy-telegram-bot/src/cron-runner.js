@@ -97,7 +97,7 @@ async function syncToHourMark(skip = false, targetBufferSecs = 30) {
 }
 
 async function runSubcategoryCampaign(campaignKey, campaignCfg, options = {}) {
-  const { bot, chatId, storeConfig, threshold, timeString, forceThreshold = false } = options;
+  const { bot, chatId, storeConfig, threshold, timeString, forceThreshold = false, overrideAll = false } = options;
   const name = campaignCfg.name || campaignKey;
   const tag = campaignCfg.tag || '';
   const headerName = tag ? `${tag} ${name}` : name;
@@ -146,7 +146,8 @@ async function runSubcategoryCampaign(campaignKey, campaignCfg, options = {}) {
       refreshCycle,
       weeklyResetDay,
       weeklyCategories,
-      forceThreshold: Boolean(forceThreshold)
+      forceThreshold: Boolean(forceThreshold),
+      overrideAll: Boolean(overrideAll)
     });
     console.log(`[${campaignKey}] Found ${alerts.length} alert-worthy deals (Discount ≥ ${threshold}% | Cycle: ${refreshCycle}).`);
     if (bot && chatId && alerts.length > 0) {
@@ -284,19 +285,40 @@ async function main() {
   const campaigns = config.campaigns || {};
   let anyWorkerFailed = false;
 
+  // Optional one-time override from manual GitHub Actions dispatch (e.g. min_discount=90)
+  const overrideRaw = (process.env.MIN_DISCOUNT_OVERRIDE || '').trim();
+  const parsedOverride = overrideRaw ? parseInt(overrideRaw, 10) : NaN;
+  const minDiscountOverride = (!isNaN(parsedOverride) && parsedOverride >= 1 && parsedOverride <= 99)
+    ? parsedOverride
+    : null;
+  if (minDiscountOverride !== null) {
+    console.log(`[CronRunner] 🎯 One-time MIN_DISCOUNT_OVERRIDE active: ≥ ${minDiscountOverride}% OFF across all workers.`);
+  }
+
+  const resolveThreshold = (envVal, userVal, defaultVal) => {
+    if (minDiscountOverride !== null) {
+      return { threshold: minDiscountOverride, forceThreshold: true, overrideAll: true };
+    }
+    return {
+      threshold: parseInt(envVal || userVal, 10) || defaultVal,
+      forceThreshold: Boolean(envVal || userVal),
+      overrideAll: false
+    };
+  };
+
   // 1. Worker 1: Daily Fresh Produce & Meats
   if (runFresh) {
     const cfg = campaigns.fresh || campaigns.essentials || {};
     const envVal = process.env.FRESH_MIN_DISCOUNT || process.env.ESSENTIALS_MIN_DISCOUNT;
     const userVal = userDiscounts.fresh || userDiscounts.essentials;
-    const threshold = parseInt(envVal || userVal, 10) || cfg.minDiscount || 60;
-    const forceThreshold = Boolean(envVal || userVal);
+    const { threshold, forceThreshold, overrideAll } = resolveThreshold(envVal, userVal, cfg.minDiscount || 60);
     const ok = await runSubcategoryCampaign('fresh', cfg, {
       bot,
       chatId,
       storeConfig: activeStoreConfig,
       threshold,
       forceThreshold,
+      overrideAll,
       timeString
     });
     if (!ok) anyWorkerFailed = true;
@@ -307,14 +329,14 @@ async function main() {
     const cfg = campaigns.grocery || campaigns.essentials || {};
     const envVal = process.env.GROCERY_MIN_DISCOUNT || process.env.ESSENTIALS_MIN_DISCOUNT;
     const userVal = userDiscounts.grocery || userDiscounts.essentials;
-    const threshold = parseInt(envVal || userVal, 10) || cfg.minDiscount || 60;
-    const forceThreshold = Boolean(envVal || userVal);
+    const { threshold, forceThreshold, overrideAll } = resolveThreshold(envVal, userVal, cfg.minDiscount || 60);
     const ok = await runSubcategoryCampaign('grocery', cfg, {
       bot,
       chatId,
       storeConfig: activeStoreConfig,
       threshold,
       forceThreshold,
+      overrideAll,
       timeString
     });
     if (!ok) anyWorkerFailed = true;
@@ -325,14 +347,14 @@ async function main() {
     const cfg = campaigns.treats || {};
     const envVal = process.env.TREATS_MIN_DISCOUNT;
     const userVal = userDiscounts.treats;
-    const threshold = parseInt(envVal || userVal, 10) || cfg.minDiscount || 70;
-    const forceThreshold = Boolean(envVal || userVal);
+    const { threshold, forceThreshold, overrideAll } = resolveThreshold(envVal, userVal, cfg.minDiscount || 70);
     const ok = await runSubcategoryCampaign('treats', cfg, {
       bot,
       chatId,
       storeConfig: activeStoreConfig,
       threshold,
       forceThreshold,
+      overrideAll,
       timeString
     });
     if (!ok) anyWorkerFailed = true;
@@ -343,14 +365,14 @@ async function main() {
     const cfg = campaigns.munchies || campaigns.treats || {};
     const envVal = process.env.MUNCHIES_MIN_DISCOUNT || (process.env.TREATS_MIN_DISCOUNT ? process.env.TREATS_MIN_DISCOUNT : null);
     const userVal = userDiscounts.munchies;
-    const threshold = parseInt(envVal || userVal, 10) || cfg.minDiscount || 70;
-    const forceThreshold = Boolean(envVal || userVal);
+    const { threshold, forceThreshold, overrideAll } = resolveThreshold(envVal, userVal, cfg.minDiscount || 70);
     const ok = await runSubcategoryCampaign('munchies', cfg, {
       bot,
       chatId,
       storeConfig: activeStoreConfig,
       threshold,
       forceThreshold,
+      overrideAll,
       timeString
     });
     if (!ok) anyWorkerFailed = true;
@@ -361,14 +383,14 @@ async function main() {
     const cfg = campaigns.beverages || {};
     const envVal = process.env.BEVERAGES_MIN_DISCOUNT;
     const userVal = userDiscounts.beverages;
-    const threshold = parseInt(envVal || userVal, 10) || cfg.minDiscount || 70;
-    const forceThreshold = Boolean(envVal || userVal);
+    const { threshold, forceThreshold, overrideAll } = resolveThreshold(envVal, userVal, cfg.minDiscount || 70);
     const ok = await runSubcategoryCampaign('beverages', cfg, {
       bot,
       chatId,
       storeConfig: activeStoreConfig,
       threshold,
       forceThreshold,
+      overrideAll,
       timeString
     });
     if (!ok) anyWorkerFailed = true;
@@ -379,14 +401,14 @@ async function main() {
     const cfg = campaigns.personalCare || campaigns.personal || {};
     const envVal = process.env.PERSONAL_MIN_DISCOUNT || process.env.PERSONALCARE_MIN_DISCOUNT;
     const userVal = userDiscounts.personalCare || userDiscounts.personal;
-    const threshold = parseInt(envVal || userVal, 10) || cfg.minDiscount || 70;
-    const forceThreshold = Boolean(envVal || userVal);
+    const { threshold, forceThreshold, overrideAll } = resolveThreshold(envVal, userVal, cfg.minDiscount || 70);
     const ok = await runSubcategoryCampaign('personalCare', cfg, {
       bot,
       chatId,
       storeConfig: activeStoreConfig,
       threshold,
       forceThreshold,
+      overrideAll,
       timeString
     });
     if (!ok) anyWorkerFailed = true;
@@ -397,14 +419,14 @@ async function main() {
     const cfg = campaigns.lifestyle || {};
     const envVal = process.env.LIFESTYLE_MIN_DISCOUNT;
     const userVal = userDiscounts.lifestyle;
-    const threshold = parseInt(envVal || userVal, 10) || cfg.minDiscount || 85;
-    const forceThreshold = Boolean(envVal || userVal);
+    const { threshold, forceThreshold, overrideAll } = resolveThreshold(envVal, userVal, cfg.minDiscount || 85);
     const ok = await runSubcategoryCampaign('lifestyle', cfg, {
       bot,
       chatId,
       storeConfig: activeStoreConfig,
       threshold,
       forceThreshold,
+      overrideAll,
       timeString
     });
     if (!ok) anyWorkerFailed = true;
@@ -415,14 +437,14 @@ async function main() {
     const cfg = campaigns.household || campaigns.cleaning || {};
     const envVal = process.env.HOUSEHOLD_MIN_DISCOUNT || process.env.CLEANING_MIN_DISCOUNT;
     const userVal = userDiscounts.household;
-    const threshold = parseInt(envVal || userVal, 10) || cfg.minDiscount || 70;
-    const forceThreshold = Boolean(envVal || userVal);
+    const { threshold, forceThreshold, overrideAll } = resolveThreshold(envVal, userVal, cfg.minDiscount || 70);
     const ok = await runSubcategoryCampaign('household', cfg, {
       bot,
       chatId,
       storeConfig: activeStoreConfig,
       threshold,
       forceThreshold,
+      overrideAll,
       timeString
     });
     if (!ok) anyWorkerFailed = true;
@@ -433,14 +455,14 @@ async function main() {
     const cfg = campaigns.clearance || {};
     const envVal = process.env.CLEARANCE_MIN_DISCOUNT;
     const userVal = userDiscounts.clearance;
-    const threshold = parseInt(envVal || userVal, 10) || cfg.minDiscount || 89;
-    const forceThreshold = Boolean(envVal || userVal);
+    const { threshold, forceThreshold, overrideAll } = resolveThreshold(envVal, userVal, cfg.minDiscount || 89);
     const ok = await runSubcategoryCampaign('clearance', cfg, {
       bot,
       chatId,
       storeConfig: activeStoreConfig,
       threshold,
       forceThreshold,
+      overrideAll,
       timeString
     });
     if (!ok) anyWorkerFailed = true;
