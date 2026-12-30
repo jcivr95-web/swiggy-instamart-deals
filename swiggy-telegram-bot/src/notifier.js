@@ -19,21 +19,9 @@ function formatCompactItem(deal, index = null) {
   const safeUrl = directUrl.replace(/"/g, '%22');
   const num = index !== null ? `${index}. ` : '• ';
 
-  const hasPrev = deal.prevPrice !== null && deal.prevPrice !== undefined
-    && deal.prevDiscount !== null && deal.prevDiscount !== undefined;
-
-  let badgeLine = '';
-  if (deal.alertType === 'SUDDEN_DROP' && hasPrev) {
-    badgeLine = `⚡ <b>SUDDEN DROP:</b> ₹${deal.prevPrice} → ₹${deal.price} (${deal.prevDiscount}% → <b>${deal.discount}% OFF</b>)\n`;
-  } else if (deal.alertType === 'PRICE_DROP' && hasPrev) {
-    badgeLine = `🚨 <b>PRICE DROP:</b> ₹${deal.prevPrice} → ₹${deal.price} (${deal.prevDiscount}% → <b>${deal.discount}% OFF</b>)\n`;
-  } else if (deal.alertType === 'DISCOUNT_CHANGE' && hasPrev) {
-    badgeLine = `🔄 <b>CHANGED:</b> ₹${deal.prevPrice} → ₹${deal.price} (${deal.prevDiscount}% → <b>${deal.discount}% OFF</b>)\n`;
-  }
-
   return (
 `${num}<b>${escapeHtml(deal.name)}</b>
-${badgeLine}MRP: ₹${deal.mrp} | Price: ₹${deal.price} | <b>${deal.discount}% OFF</b>
+MRP: ₹${deal.mrp} | Price: ₹${deal.price} | <b>${deal.discount}% OFF</b>
 <a href="${safeUrl}">Click here</a>`
   );
 }
