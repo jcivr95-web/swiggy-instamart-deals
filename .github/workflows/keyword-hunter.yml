@@ -2,34 +2,34 @@ name: Swiggy Instamart Keyword Deal Hunter
 
 on:
   schedule:
-    - cron: '1,31 4-18 * * *'
-    - cron: '31 3 * * *'
+    # Run hourly at :17 IST (:47 UTC), 9:17 AM - 11:17 PM IST (avoids crowded :00/:30 queues)
+    - cron: '47 3-17 * * *'
   workflow_dispatch:
     inputs:
       skip_sync:
         description: 'Skip top-of-hour wait sync (run immediately)'
         type: boolean
         required: false
-        default: false
+        default: true
+
+# Never let overlapping runs fight over the shared cache or burst Swiggy with 429s
+concurrency:
+  group: instamart-deal-hunter
+  cancel-in-progress: false
 
 jobs:
   hunt:
-    name: Worker (${{ matrix.worker }})
+    name: Unified Deal Hunter
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        worker: [fresh, grocery, treats, munchies, beverages, personal, lifestyle, household, clearance]
+    timeout-minutes: 60
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
           cache-dependency-path: 'swiggy-telegram-bot/package-lock.json'
 
@@ -37,16 +37,89 @@ jobs:
         working-directory: swiggy-telegram-bot
         run: npm ci || npm install
 
-      - name: Restore Deal Cache
+      # Import previous per-worker caches once so existing dedup history is preserved
+      - name: Restore legacy fresh cache
         uses: actions/cache/restore@v4
         with:
           path: swiggy-telegram-bot/data
-          key: deal-cache-${{ matrix.worker }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: legacy-fresh-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            deal-cache-${{ matrix.worker }}-${{ github.run_id }}-
-            deal-cache-${{ matrix.worker }}-
+            deal-cache-fresh-
 
-      - name: Run ${{ matrix.worker }} Deal Hunter
+      - name: Restore legacy grocery cache
+        uses: actions/cache/restore@v4
+        with:
+          path: swiggy-telegram-bot/data
+          key: legacy-grocery-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            deal-cache-grocery-
+
+      - name: Restore legacy treats cache
+        uses: actions/cache/restore@v4
+        with:
+          path: swiggy-telegram-bot/data
+          key: legacy-treats-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            deal-cache-treats-
+
+      - name: Restore legacy munchies cache
+        uses: actions/cache/restore@v4
+        with:
+          path: swiggy-telegram-bot/data
+          key: legacy-munchies-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            deal-cache-munchies-
+
+      - name: Restore legacy beverages cache
+        uses: actions/cache/restore@v4
+        with:
+          path: swiggy-telegram-bot/data
+          key: legacy-beverages-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            deal-cache-beverages-
+
+      - name: Restore legacy personal cache
+        uses: actions/cache/restore@v4
+        with:
+          path: swiggy-telegram-bot/data
+          key: legacy-personal-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            deal-cache-personal-
+
+      - name: Restore legacy lifestyle cache
+        uses: actions/cache/restore@v4
+        with:
+          path: swiggy-telegram-bot/data
+          key: legacy-lifestyle-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            deal-cache-lifestyle-
+
+      - name: Restore legacy household cache
+        uses: actions/cache/restore@v4
+        with:
+          path: swiggy-telegram-bot/data
+          key: legacy-household-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            deal-cache-household-
+
+      - name: Restore legacy clearance cache
+        uses: actions/cache/restore@v4
+        with:
+          path: swiggy-telegram-bot/data
+          key: legacy-clearance-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            deal-cache-clearance-
+
+      # Restore latest unified cache last so it wins over legacy snapshots
+      - name: Restore shared deal cache
+        uses: actions/cache/restore@v4
+        with:
+          path: swiggy-telegram-bot/data
+          key: deal-cache-global-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            deal-cache-global-
+
+      - name: Run all campaigns sequentially
         working-directory: swiggy-telegram-bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -71,15 +144,16 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           EXTRA_FLAGS=""
-          if [ "$SKIP_SYNC" = "true" ]; then
+          # Always skip the legacy :01/:31 sync/staleness guard on scheduled :17 IST runs
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ] || [ "$SKIP_SYNC" = "true" ]; then
             EXTRA_FLAGS="--skip-sync"
           fi
-          echo "Executing Deal Hunter Worker: ${{ matrix.worker }}..."
-          node src/cron-runner.js ${{ matrix.worker }} $EXTRA_FLAGS
+          echo "Executing all 9 deal-hunter campaigns sequentially in one job..."
+          node src/cron-runner.js auto $EXTRA_FLAGS
 
-      - name: Save Deal Cache
+      - name: Save shared deal cache
         uses: actions/cache/save@v4
         if: always()
         with:
           path: swiggy-telegram-bot/data
-          key: deal-cache-${{ matrix.worker }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: deal-cache-global-${{ github.run_id }}-${{ github.run_attempt }}
